@@ -210,6 +210,7 @@ details.pl summary .pn{flex:1}details.pl summary small{color:var(--muted);font-w
     <label>المفتاح (Token)</label>
     <input id="gToken" type="password" dir="ltr" placeholder="github_pat_..." autocomplete="off">
     <div class="note">المفتاح بيتحفظ على الجهاز ده بس، ومش بيتخزن في ملف البيانات. لازم تحطه مرة واحدة على كل جهاز.</div>
+    <div class="note" id="syncInfo" style="color:#111"></div>
   </div>
 
   <div class="sec">
@@ -436,14 +437,18 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>switchTab(b.d
 /* ================= Settings ================= */
 $('setBtn').onclick=()=>{
   $('sName').value=db.meta.person;$('sCur').value=db.meta.currency;$('sCats').value=db.meta.categories.join('\n');
-  $('gOwner').value=gh.owner||'';$('gRepo').value=gh.repo||'notebook-data';$('gPath').value=gh.path||'data.json';$('gToken').value=gh.token||'';
-  $('dSet').showModal();
+  $('gOwner').value=gh.owner||'';$('gRepo').value=gh.repo||'VYE-DATA';$('gPath').value=gh.path||'ceramic.json';$('gToken').value=gh.token||'';
+  showSyncInfo();$('dSet').showModal();
 };
 $('sCancel').onclick=()=>$('dSet').close();
-$('fSet').onsubmit=()=>{
+$('fSet').onsubmit=ev=>{
+  const clean=v=>v.replace(/[\s\u200e\u200f\u202a-\u202e]/g,'');
+  const ng={owner:clean($('gOwner').value),repo:clean($('gRepo').value),path:clean($('gPath').value)||'ceramic.json',token:$('gToken').value.replace(/[^\x21-\x7E]/g,'')};
+  if(!/\.json$/i.test(ng.path)){ev.preventDefault();toast('اسم الملف لازم ينتهي بـ .json (بنقطة) — مثلاً ceramic.json');return}
+  if(/^data\.json$/i.test(ng.path)&&/^vye-data$/i.test(ng.repo)){ev.preventDefault();toast('data.json ده ملف تطبيق الخطة — استخدم ceramic.json');return}
   const cats=$('sCats').value.split('\n').map(s=>s.trim()).filter(Boolean);
-  db.meta={...db.meta,person:$('sName').value.trim(),currency:$('sCur').value.trim(),categories:cats.length?cats:DEFAULT_CATS.slice(),updatedAt:now()};
-  const ng={owner:$('gOwner').value.trim(),repo:$('gRepo').value.trim(),path:$('gPath').value.trim()||'data.json',token:$('gToken').value.trim()};
+  const nm={person:$('sName').value.trim(),currency:$('sCur').value.trim(),categories:cats.length?cats:DEFAULT_CATS.slice()};
+  if(nm.person!==db.meta.person||nm.currency!==db.meta.currency||nm.categories.join('|')!==db.meta.categories.join('|'))db.meta={...db.meta,...nm,updatedAt:now()};
   const changed=JSON.stringify(ng)!==JSON.stringify(gh);gh=ng;localStorage.setItem(CFG,JSON.stringify(gh));
   save();if(changed)sync();
 };
@@ -595,7 +600,14 @@ function merge(a,b){
 const b64enc=s=>{const by=new TextEncoder().encode(s);let bin='';for(let i=0;i<by.length;i+=0x8000)bin+=String.fromCharCode.apply(null,by.subarray(i,i+0x8000));return btoa(bin)};
 const b64dec=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,'')),c=>c.charCodeAt(0)));
 let syncing=false,syncState='',syncTimer=null,lastErr='';
-const configured=()=>gh.owner&&gh.repo&&gh.token;
+function showSyncInfo(){
+  const last=localStorage.getItem('notebook.lastSync');
+  $('syncInfo').innerHTML='<b>حالة المزامنة:</b> '+(!configured()?'غير مضبوطة':syncState==='err'?'<span style="color:var(--red)">خطأ — '+esc(lastErr)+'</span>':syncState==='ok'?'<span style="color:var(--green)">متزامن ✓</span>':'—')
+    +(last?'<br><b>آخر مزامنة ناجحة:</b> '+new Date(+last).toLocaleString('ar-EG-u-nu-latn'):'');
+}
+try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
+const tok=()=>String(gh.token||'').replace(/[^\x21-\x7E]/g,'');
+const configured=()=>gh.owner&&gh.repo&&tok();
 function scheduleSync(){clearTimeout(syncTimer);syncTimer=setTimeout(sync,1500)}
 function updateSyncUI(){
   const dirty=localStorage.getItem(DIRTY)==='1';
@@ -610,7 +622,7 @@ function updateSyncUI(){
 }
 async function api(method,body){
   const url=`https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/${gh.path.split('/').map(encodeURIComponent).join('/')}`;
-  return fetch(url+(method==='GET'?'?t='+now():''),{method,cache:'no-store',headers:{Authorization:'Bearer '+gh.token,Accept:'application/vnd.github+json','Content-Type':'application/json'},body:body&&JSON.stringify(body)});
+  return fetch(url+(method==='GET'?'?t='+now():''),{method,cache:'no-store',headers:{Authorization:'Bearer '+tok(),Accept:'application/vnd.github+json','Content-Type':'application/json'},body:body&&JSON.stringify(body)});
 }
 async function sync(manual){
   if(!configured()){if(manual){toast('اضبط إعدادات GitHub الأول');$('setBtn').click()}return}
@@ -619,9 +631,10 @@ async function sync(manual){
   try{
     for(let attempt=0;attempt<3;attempt++){
       const r=await api('GET');let sha,remote={meta:{updatedAt:0},entries:[]};
-      if(r.ok){const j=await r.json();sha=j.sha;try{remote=JSON.parse(b64dec(j.content))}catch(e){}}
+      if(r.ok){const j=await r.json();sha=j.sha;let parsed=null;try{parsed=JSON.parse(b64dec(j.content))}catch(e){}
+        if(!parsed||!Array.isArray(parsed.entries)||(!parsed.labor&&!parsed.places&&parsed.entries.length&&!parsed.entries.every(x=>x&&x.id&&x.type)))throw new Error('الملف ده مش ملف حساب السيراميك — راجع اسم الملف (ceramic.json)');remote=parsed}
       else if(r.status!==404)throw new Error(r.status===401?'المفتاح غير صحيح':r.status===403?'المفتاح ملوش صلاحية':'GitHub '+r.status);
-      else{const rr=await fetch(`https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}`,{headers:{Authorization:'Bearer '+gh.token}});if(!rr.ok)throw new Error('الـ repo مش موجود أو المفتاح ملوش صلاحية عليه')}
+      else{const rr=await fetch(`https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}`,{headers:{Authorization:'Bearer '+tok()}});if(!rr.ok)throw new Error('الـ repo مش موجود أو المفتاح ملوش صلاحية عليه')}
       const merged=merge(db,remote);
       const changedRemote=JSON.stringify(sortE(merged))!==JSON.stringify(sortE(remote));
       db=merged;localStorage.setItem(KEY,JSON.stringify(db));
@@ -630,13 +643,14 @@ async function sync(manual){
         if(p.status===409||p.status===422){continue}
         if(!p.ok)throw new Error('GitHub '+p.status);
       }
-      localStorage.removeItem(DIRTY);syncState='ok';lastErr='';if(manual)toast('تمت المزامنة ✓');break;
+      localStorage.removeItem(DIRTY);localStorage.setItem('notebook.lastSync',now());syncState='ok';lastErr='';if(manual)toast('تمت المزامنة ✓');break;
     }
-  }catch(e){syncState='err';lastErr=e.message;if(manual)toast('خطأ في المزامنة: '+e.message)}
+  }catch(e){syncState='err';lastErr=/^type ?error$/i.test(e.message)||/header/i.test(e.message)?'المفتاح فيه حروف غريبة اتلصقت معاه — امسح خانة المفتاح والصقه تاني':/load failed|failed to fetch|network/i.test(e.message)?'مشكلة في النت — جرّب تاني':e.message;if(manual)toast('خطأ في المزامنة: '+lastErr)}
+  if($('dSet').open)showSyncInfo();
   syncing=false;render();
 }
 const sortE=d=>({meta:d.meta,labor:d.labor,places:[...(d.places||[])].sort((a,b)=>a.id<b.id?-1:1),entries:[...(d.entries||[])].sort((a,b)=>a.id<b.id?-1:1)});
-$('syncBtn').onclick=()=>{if(syncState==='err'&&lastErr&&!syncing)toast(lastErr);sync(true)};
+$('syncBtn').onclick=()=>{if(syncState==='err'&&!syncing){$('setBtn').click();setTimeout(()=>$('syncInfo').scrollIntoView({block:'center'}),100)}sync(true)};
 addEventListener('online',()=>sync());addEventListener('offline',updateSyncUI);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')sync()});
 
