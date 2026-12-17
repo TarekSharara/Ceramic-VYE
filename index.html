@@ -77,7 +77,7 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
 .small-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .small-btns button{flex:1;padding:10px;border:1px solid #cbd5e1;background:#fff;border-radius:10px;font:inherit;font-size:14px;cursor:pointer}
 .balbox{background:var(--card);border-radius:14px;padding:14px;margin-top:10px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 1px 3px rgba(0,0,0,.06);border-right:6px solid var(--blue)}
-.balbox b{font-size:24px}.balbox small{color:var(--muted);font-size:13px}
+#sumBal{font-size:24px;white-space:nowrap}.balbox small{color:var(--muted);font-size:13px}
 .card.lab b{color:#8e44ad}
 .row .ic.extra{background:#8e44ad}.amt.extra{color:#8e44ad}
 .seg button.on.extra{border-color:#8e44ad;background:#f4ecf7;color:#8e44ad;font-weight:bold}
@@ -120,10 +120,10 @@ details.pl summary .pn{flex:1}details.pl summary small{color:var(--muted);font-w
 <main>
   <div class="cards">
     <div class="card in"><small>إجمالي ما استلمه</small><b id="sumIn">0</b></div>
-    <div class="card out"><small>اشتراه من جيبه</small><b id="sumOut">0</b></div>
-    <div class="card lab"><small>المصنعية المستحقة</small><b id="sumLab">0</b></div>
+    <div class="card out"><small>المشتريات (تُخصم منه)</small><b id="sumOut">0</b></div>
+    <div class="card bal"><small>صافي المسدد للمصنعية</small><b id="sumNet">0</b></div>
   </div>
-  <div class="balbox"><div><small>الرصيد</small><div id="balHint" style="font-weight:bold"></div><small>المصنعية + المشتريات − المستلم</small></div><b id="sumBal" dir="ltr">0</b></div>
+  <div class="balbox"><div><small>الرصيد</small><div id="balHint" style="font-weight:bold"></div><small>المصنعية المستحقة <b id="sumLab" style="color:#8e44ad;font-size:inherit">0</b> − صافي المسدد</small></div><b id="sumBal" dir="ltr">0</b></div>
 
   <div class="actions">
     <button class="btn-in" id="addIn">+ استلم مبلغ</button>
@@ -268,7 +268,8 @@ function render(){
   const tin=L.filter(e=>e.type==='in').reduce((s,e)=>s+e.amount,0);
   const tout=L.filter(e=>e.type==='out').reduce((s,e)=>s+e.amount,0);
   const lab=laborTotal()+L.filter(e=>e.type==='extra').reduce((s,e)=>s+e.amount,0);
-  const bal=lab+tout-tin;
+  const net=tin-tout,bal=lab-net;
+  $('sumNet').textContent=fmt(net);
   $('sumIn').textContent=fmt(tin);
   $('sumOut').textContent=fmt(tout);
   $('sumLab').textContent=fmt(lab);
@@ -319,7 +320,7 @@ function onPlaceInput(ev){
 }
 function refreshTop(){
   const L=live(),tin=L.filter(e=>e.type==='in').reduce((s,e)=>s+e.amount,0),tout=L.filter(e=>e.type==='out').reduce((s,e)=>s+e.amount,0);
-  const lab=laborTotal()+L.filter(e=>e.type==='extra').reduce((s,e)=>s+e.amount,0),bal=lab+tout-tin;
+  const lab=laborTotal()+L.filter(e=>e.type==='extra').reduce((s,e)=>s+e.amount,0),bal=lab-(tin-tout);
   $('sumLab').textContent=fmt(lab);$('sumBal').textContent=fmt(Math.abs(bal))+' '+cur();
   $('balHint').textContent=bal>0?'ليه عندك (باقي حسابه)':bal<0?'زيادة معاه (استلم أكتر من حسابه)':'خالص';
   $('sumBal').style.color=bal>0?'var(--red)':bal<0?'var(--green)':'var(--blue)';$('labGrand').textContent=fmt(lab)+' '+cur();
@@ -553,14 +554,15 @@ function exportExcel(){
   C.push([TL('الإجمالي'),TN(`SUM(B2:B${C.length})`,tout),TL('')]);
 
   // الملخص
-  const bal=lab+tout-tin;
+  const net=tin-tout,bal=lab-net;
   const S=[[{v:'حساب '+(db.meta.person||''),s:7}],[{v:'تاريخ التصدير: '+today()+'   ·   العملة: '+c,s:0}],[],
     [H('البند'),H('المبلغ')],
-    [T('المصنعية المستحقة (البلاط + الوزرة + الإضافي)'),{f:`'المصنعية'!E${mt}`,v:lab,s:3}],
-    [T('اشتراه من جيبه (المشتريات)'),{f:`'الحركات'!F${gt}`,v:tout,s:3}],
     [T('إجمالي ما استلمه'),{f:`'الحركات'!E${gt}`,v:tin,s:3}],
-    [{v:'الرصيد = المصنعية + المشتريات − المستلم',s:8},{f:'B5+B6-B7',v:bal,s:9}],
-    [{v:'الحالة',s:8},{f:'IF(B8>0,"ليه عندك (باقي حسابه)",IF(B8<0,"زيادة معاه","خالص"))',v:0,s:8,str:bal>0?'ليه عندك (باقي حسابه)':bal<0?'زيادة معاه':'خالص'}]];
+    [T('المشتريات (تُخصم من المستلم)'),{f:`'الحركات'!F${gt}`,v:tout,s:3}],
+    [TL('صافي المسدد للمصنعية = المستلم − المشتريات'),{f:'B5-B6',v:net,s:5}],
+    [T('المصنعية المستحقة (البلاط + الوزرة + الإضافي)'),{f:`'المصنعية'!E${mt}`,v:lab,s:3}],
+    [{v:'الرصيد = المصنعية − صافي المسدد',s:8},{f:'B8-B7',v:bal,s:9}],
+    [{v:'الحالة',s:8},{f:'IF(B9>0,"ليه عندك (باقي حسابه)",IF(B9<0,"زيادة معاه","خالص"))',v:0,s:8,str:bal>0?'ليه عندك (باقي حسابه)':bal<0?'زيادة معاه':'خالص'}]];
   const book=xlBook([
     {name:'الملخص',cols:[48,20],rows:S,heights:{0:26}},
     {name:'المساحات',cols:[16,12,13,12,13,11,11,12,22,12],rows:A,freeze:1},
